@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import astuple, is_dataclass
+from itertools import count, islice
 from pathlib import Path
 from random import Random
 from statistics import median
@@ -63,28 +64,37 @@ def workloads():
 
 
 def mixed_workload(events):
-    levels = 1_024
+    mixed_book = mixed_seed(events)
+    return mixed_book, list(mixed_actions(events, len(mixed_book)))
+
+
+_MIXED_LEVELS = 1_024
+
+
+def mixed_seed(events):
     cycles = (events + 5) // 6
     # Each cycle consumes one resting unit from one side, alternating sides.
-    mixed_book = seed_levels(levels, best_size=max(10_000, (cycles + 1) // 2 + 1))
+    return seed_levels(_MIXED_LEVELS, best_size=max(10_000, (cycles + 1) // 2 + 1))
+
+
+def mixed_actions(events, initial_ids):
+    return islice(_mixed_cycles(initial_ids), events)
+
+
+def _mixed_cycles(initial_ids):
     rng = Random(1)
-    mixed = []
-    for cycle in range(cycles):
+    for cycle in count():
         side, taker_side, step = ("buy", "sell", -1) if cycle % 2 else ("sell", "buy", 1)
         improved_price = 10_000 + step
-        inner_price = 10_000 + step * (2 * rng.randrange(1, levels) + 1)
-        first_id = len(mixed_book) + 4 * cycle
+        inner_price = 10_000 + step * (2 * rng.randrange(1, _MIXED_LEVELS) + 1)
+        first_id = initial_ids + 4 * cycle
         # Open two levels, partly cancel an order, sweep the new best, and drop the other level.
-        mixed.extend([
-            ("submit", (first_id, side, 2, improved_price)),
-            ("submit", (first_id + 1, side, 3, improved_price)),
-            ("submit", (first_id + 2, side, 4, inner_price)),
-            ("cancel", (first_id + 1, 1)),
-            ("submit", (first_id + 3, taker_side, 5)),
-            ("cancel", (first_id + 2,)),
-        ])
-    del mixed[events:]
-    return mixed_book, mixed
+        yield "submit", (first_id, side, 2, improved_price)
+        yield "submit", (first_id + 1, side, 3, improved_price)
+        yield "submit", (first_id + 2, side, 4, inner_price)
+        yield "cancel", (first_id + 1, 1)
+        yield "submit", (first_id + 3, taker_side, 5)
+        yield "cancel", (first_id + 2,)
 
 
 def prepare(engine, seed, actions):

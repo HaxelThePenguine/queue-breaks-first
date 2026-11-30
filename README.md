@@ -122,4 +122,8 @@ Measured on Windows with Python 3.12.14 and the Intel Core Ultra 7 155H. Through
 
 </details>
 
+### Local V7 and V8 experiments
+
+The optional native engines and their benchmark report are documented in [Native performance](docs/native-performance.md). In the 5,000,000-submission run, V7 reached 9.17 million ops/s and V8 reached 61.84 million ops/s. The run includes 2,500,000 cancellations and emits 3,750,000 fills.
+
 [Engine and replay](docs/engine.md) · [Data](data/README.md)
