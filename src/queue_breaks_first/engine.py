@@ -24,13 +24,37 @@ class Order:
     price: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Trade:
     maker_order_id: int
     taker_order_id: int
     price: int
     quantity: int
     maker_side: str
+
+    def __init__(
+        self, maker_order_id: int, taker_order_id: int, price: int, quantity: int, maker_side: str
+    ):
+        _SET_TRADE_MAKER_ID(self, maker_order_id)
+        _SET_TRADE_TAKER_ID(self, taker_order_id)
+        _SET_TRADE_PRICE(self, price)
+        _SET_TRADE_QUANTITY(self, quantity)
+        _SET_TRADE_MAKER_SIDE(self, maker_side)
+
+    def __setstate__(self, state):
+        # Older Trade objects were pickled with a dictionary of fields.
+        if isinstance(state, dict):
+            self.__init__(**state)
+        else:
+            self.__init__(*state)
+
+
+# Direct slot setters keep the hot constructor from looking up each field by name.
+_SET_TRADE_MAKER_ID = Trade.maker_order_id.__set__
+_SET_TRADE_TAKER_ID = Trade.taker_order_id.__set__
+_SET_TRADE_PRICE = Trade.price.__set__
+_SET_TRADE_QUANTITY = Trade.quantity.__set__
+_SET_TRADE_MAKER_SIDE = Trade.maker_side.__set__
 
 
 @dataclass(frozen=True)

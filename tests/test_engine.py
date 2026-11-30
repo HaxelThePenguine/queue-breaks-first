@@ -1,9 +1,29 @@
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, asdict
+import pickle
 import random
 
 import pytest
 
-from queue_breaks_first.engine import MatchingEngine
+from queue_breaks_first.engine import MatchingEngine, Trade
+
+
+def test_trade_is_immutable_and_accepts_legacy_pickle_state():
+    fields = {
+        "maker_order_id": 1,
+        "taker_order_id": 2,
+        "price": 105,
+        "quantity": 3,
+        "maker_side": "sell",
+    }
+    trade = Trade(**fields)
+    assert asdict(trade) == fields
+    assert pickle.loads(pickle.dumps(trade)) == trade
+    with pytest.raises(FrozenInstanceError):
+        trade.quantity = 0
+
+    restored = Trade.__new__(Trade)
+    restored.__setstate__(fields)
+    assert restored == trade
 
 
 def test_price_time_priority_and_partial_fills():
