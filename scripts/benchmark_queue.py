@@ -33,10 +33,10 @@ def historical_engine(revision):
     return module.MatchingEngine
 
 
-def seed_levels(levels):
+def seed_levels(levels, best_size=10_000):
     orders = []
     for level in range(1, levels + 1):
-        size = 10_000 if level == 1 else 4
+        size = best_size if level == 1 else 4
         orders.append((len(orders), "buy", size, 10_000 - 2 * level))
         orders.append((len(orders), "sell", size, 10_000 + 2 * level))
     Random(0).shuffle(orders)
@@ -58,11 +58,18 @@ def workloads():
     ]
     yield "Deep book, top-5 snapshots", deep_book, [("snapshot", (5,))] * 2_000
 
+    mixed_book, mixed = mixed_workload(12_000)
+    yield "Mixed with level turnover", mixed_book, mixed
+
+
+def mixed_workload(events):
     levels = 1_024
-    mixed_book = seed_levels(levels)
+    cycles = (events + 5) // 6
+    # Each cycle consumes one resting unit from one side, alternating sides.
+    mixed_book = seed_levels(levels, best_size=max(10_000, (cycles + 1) // 2 + 1))
     rng = Random(1)
     mixed = []
-    for cycle in range(2_000):
+    for cycle in range(cycles):
         side, taker_side, step = ("buy", "sell", -1) if cycle % 2 else ("sell", "buy", 1)
         improved_price = 10_000 + step
         inner_price = 10_000 + step * (2 * rng.randrange(1, levels) + 1)
@@ -76,7 +83,8 @@ def workloads():
             ("submit", (first_id + 3, taker_side, 5)),
             ("cancel", (first_id + 2,)),
         ])
-    yield "Mixed with level turnover", mixed_book, mixed
+    del mixed[events:]
+    return mixed_book, mixed
 
 
 def prepare(engine, seed, actions):
