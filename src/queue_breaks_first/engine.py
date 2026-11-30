@@ -66,11 +66,22 @@ class ExecutionResult:
     cancelled_quantity: int
 
 
+@dataclass(slots=True)
+class _RestingOrder:
+    order_id: int
+    side: str
+    quantity: int
+    price: int
+
+    def view(self) -> Order:
+        return Order(self.order_id, self.side, self.quantity, self.price)
+
+
 class _PriceLevel:
     __slots__ = ("orders", "quantity")
 
     def __init__(self):
-        self.orders: OrderedDict[int, Order] = OrderedDict()
+        self.orders: OrderedDict[int, _RestingOrder] = OrderedDict()
         self.quantity = 0
 
 
@@ -87,8 +98,8 @@ class MatchingEngine:
         self._levels: dict[str, dict[int, _PriceLevel]] = {"buy": {}, "sell": {}}
         # Sorted bid prices and negated ask prices put each best level at the end.
         self._price_keys: dict[str, list[int]] = {"buy": [], "sell": []}
-        # Both indexes refer to the same immutable Order objects.
-        self._orders: dict[int, Order] = {}
+        # Both indexes share each mutable internal order.
+        self._orders: dict[int, _RestingOrder] = {}
         self._seen: set[int] = set()
 
     def _validate(self, order_id, side, quantity, price):
@@ -105,7 +116,7 @@ class MatchingEngine:
         if level is None:
             level = levels[price] = _PriceLevel()
             insort(self._price_keys[side], _PRICE_SIGN[side] * price)
-        order = self._orders[order_id] = Order(order_id, side, quantity, price)
+        order = self._orders[order_id] = _RestingOrder(order_id, side, quantity, price)
         level.orders[order_id] = order
         level.quantity += quantity
         return order
@@ -116,9 +127,7 @@ class MatchingEngine:
         level.quantity -= quantity
         remaining = order.quantity - quantity
         if remaining:
-            level.orders[order.order_id] = self._orders[order.order_id] = Order(
-                order.order_id, order.side, remaining, order.price
-            )
+            order.quantity = remaining
             return
 
         del level.orders[order.order_id]
@@ -187,9 +196,7 @@ class MatchingEngine:
                 maker_id = maker.order_id
                 if remaining < maker.quantity:
                     fills.append(Trade(maker_id, order_id, maker_price, remaining, maker_side))
-                    queue[maker_id] = orders_by_id[maker_id] = Order(
-                        maker_id, maker_side, maker.quantity - remaining, maker_price
-                    )
+                    maker.quantity -= remaining
                     remaining = 0
                     break
                 fills.append(Trade(maker_id, order_id, maker_price, maker.quantity, maker_side))
@@ -235,13 +242,14 @@ class MatchingEngine:
         if order_id in self._seen:
             raise ValueError("order_id has already been used")
         self._seen.add(order_id)
-        return self._rest(order_id, side, quantity, price)
+        return self._rest(order_id, side, quantity, price).view()
 
     seed = add_resting
 
     def order(self, order_id: int) -> Order | None:
         require_integer(order_id, "order_id")
-        return self._orders.get(order_id)
+        order = self._orders.get(order_id)
+        return order.view() if order is not None else None
 
     def cancel(self, order_id: int, quantity: int | None = None) -> int:
         require_integer(order_id, "order_id")
