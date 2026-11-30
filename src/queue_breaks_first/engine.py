@@ -1,7 +1,12 @@
 """Integer-price FIFO book. Historical inserts deliberately skip matching."""
 
+from bisect import bisect_left, insort
 from collections import OrderedDict
 from dataclasses import dataclass
+from itertools import islice
+
+
+_PRICE_SIGN = {"buy": 1, "sell": -1}
 
 
 def require_integer(value, name, minimum=None):
@@ -49,6 +54,8 @@ class MatchingEngine:
     def __init__(self):
         # Each price level queues IDs in arrival order. Sizes live in _orders.
         self._levels: dict[str, dict[int, OrderedDict[int, None]]] = {"buy": {}, "sell": {}}
+        # Sorted bid prices and negated ask prices put each best level at the end.
+        self._price_keys: dict[str, list[int]] = {"buy": [], "sell": []}
         self._totals = {"buy": {}, "sell": {}}
         self._orders: dict[int, Order] = {}
         self._seen: set[int] = set()
@@ -61,22 +68,13 @@ class MatchingEngine:
         if price is not None:
             require_integer(price, "price", minimum=1)
 
-    def _prices(self, side):
-        return sorted(self._levels[side], reverse=side == "buy")
-
-    def _eligible(self, side, price):
-        opposite = "sell" if side == "buy" else "buy"
-        for maker_price in self._prices(opposite):
-            if price is not None and (
-                (side == "buy" and maker_price > price)
-                or (side == "sell" and maker_price < price)
-            ):
-                break
-            yield opposite, maker_price
-
     def _rest(self, order_id, side, quantity, price):
         self._orders[order_id] = Order(order_id, side, quantity, price)
-        level = self._levels[side].setdefault(price, OrderedDict())
+        levels = self._levels[side]
+        level = levels.get(price)
+        if level is None:
+            level = levels[price] = OrderedDict()
+            insort(self._price_keys[side], _PRICE_SIGN[side] * price)
         level[order_id] = None
         totals = self._totals[side]
         totals[price] = totals.get(price, 0) + quantity
@@ -98,29 +96,49 @@ class MatchingEngine:
         if not level:
             del levels[order.price]
             del totals[order.price]
+            keys = self._price_keys[order.side]
+            key = _PRICE_SIGN[order.side] * order.price
+            if keys[-1] == key:
+                keys.pop()
+            else:
+                keys.pop(bisect_left(keys, key))
+
+    def _can_fill(self, maker_side, quantity, limit_key):
+        totals = self._totals[maker_side]
+        sign = _PRICE_SIGN[maker_side]
+        for key in reversed(self._price_keys[maker_side]):
+            if key < limit_key:
+                break
+            quantity -= totals[sign * key]
+            if quantity <= 0:
+                return True
+        return False
 
     def _submit(self, order_id, side, quantity, price, time_in_force):
-        eligible_levels = list(self._eligible(side, price))
-        if time_in_force == "POST_ONLY" and eligible_levels:
+        maker_side = "sell" if side == "buy" else "buy"
+        keys = self._price_keys[maker_side]
+        sign = _PRICE_SIGN[maker_side]
+        limit_key = None if price is None else sign * price
+        if time_in_force == "POST_ONLY" and keys and keys[-1] >= limit_key:
             raise ValueError("post-only order would cross")
         self._seen.add(order_id)
-        if time_in_force == "FOK":
-            available = sum(
-                self._totals[maker_side][maker_price]
-                for maker_side, maker_price in eligible_levels
+        if time_in_force == "FOK" and not self._can_fill(maker_side, quantity, limit_key):
+            return ExecutionResult(
+                fills=(),
+                filled_quantity=0,
+                remaining_quantity=quantity,
+                resting_quantity=0,
+                cancelled_quantity=quantity,
             )
-            if available < quantity:
-                return ExecutionResult(
-                    fills=(),
-                    filled_quantity=0,
-                    remaining_quantity=quantity,
-                    resting_quantity=0,
-                    cancelled_quantity=quantity,
-                )
         remaining = quantity
         fills = []
-        for maker_side, maker_price in eligible_levels:
-            level = self._levels[maker_side][maker_price]
+        maker_levels = self._levels[maker_side]
+        while remaining and keys:
+            best_key = keys[-1]
+            if limit_key is not None and best_key < limit_key:
+                break
+            maker_price = sign * best_key
+            level = maker_levels[maker_price]
             while remaining and level:
                 maker_id = next(iter(level))
                 maker = self._orders[maker_id]
@@ -128,8 +146,6 @@ class MatchingEngine:
                 fills.append(Trade(maker_id, order_id, maker_price, taken, maker_side))
                 self._reduce(maker, taken)
                 remaining -= taken
-            if not remaining:
-                break
         can_rest = price is not None and time_in_force in ("GTC", "POST_ONLY")
         resting = remaining if can_rest else 0
         if resting:
@@ -220,10 +236,14 @@ class MatchingEngine:
     def snapshot(self, depth: int | None = None) -> dict:
         if depth is not None:
             require_integer(depth, "depth", minimum=0)
-        return {
-            name: tuple(
-                (price, self._totals[side][price])
-                for price in self._prices(side)[:depth]
+        snapshot = {}
+        for name, side in (("bids", "buy"), ("asks", "sell")):
+            keys = self._price_keys[side]
+            sign = _PRICE_SIGN[side]
+            totals = self._totals[side]
+            count = len(keys) if depth is None else min(depth, len(keys))
+            prices = (sign * key for key in islice(reversed(keys), count))
+            snapshot[name] = tuple(
+                (price, totals[price]) for price in prices
             )
-            for name, side in (("bids", "buy"), ("asks", "sell"))
-        }
+        return snapshot

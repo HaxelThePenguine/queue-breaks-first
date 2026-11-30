@@ -37,15 +37,21 @@ python scripts/replay_book.py --source lobster --ticker AAPL
 
 The offline demo uses synthetic data. Historical replay reports missing order IDs and adjustments to the visible book.
 
-## Progress
+## Performance
 
-100 one-unit market orders against 100,000 one-unit orders at one price. Median of 5 runs, setup excluded. Both versions ran on the same machine with Python 3.12 on 2026-11-17.
+V2 reads the head of each FIFO queue directly. V3 keeps an ordered index of active prices per side, so matching starts at the best price and shallow snapshots read only the requested levels.
 
-| Version | Time/order | vs. baseline |
-| --- | --- | --- |
-| [Baseline · 623d8d7](https://github.com/HaxelThePenguine/queue-breaks-first/commit/623d8d7) | 1,354 µs | 1× |
-| [Queue head · 91d2b85](https://github.com/HaxelThePenguine/queue-breaks-first/commit/91d2b85) | 2.7 µs | ~500× |
+Median µs per operation across 9 runs on Windows, Python 3.12.14, Intel Core Ultra 7 155H (2026-11-30). Identical synthetic workloads, with book setup and output checks outside the timer.
 
-Run it with `python scripts/benchmark_queue.py`.
+| Workload | [Baseline](https://github.com/HaxelThePenguine/queue-breaks-first/commit/623d8d7) | [V2](https://github.com/HaxelThePenguine/queue-breaks-first/commit/91d2b85) | [Pre-V3](https://github.com/HaxelThePenguine/queue-breaks-first/commit/0fec71d) | V3 |
+| --- | ---: | ---: | ---: | ---: |
+| Long FIFO · 100 market orders, 100,000 orders at one price | 1,478.045 | 3.139 | 3.191 | 2.557 |
+| Deep book · 2,000 market orders, 4,096 levels per side | 587.500 | 577.009 | 579.729 | 2.512 |
+| Deep book · 2,000 top-5 snapshots, 4,096 levels per side | 681.092 | 677.398 | 678.435 | 2.442 |
+| Mixed · 12,000 inserts, sweeps and cancels, 1,024 initial levels per side | 49.076 | 48.923 | 48.638 | 2.111 |
+
+Deep and mixed books start with shuffled price levels. The mixed workload opens and removes levels at the best price and inside the book. Inserting or removing an interior level can shift entries in V3's price index.
+
+Run `python scripts/benchmark_queue.py --compare` with the listed commits in local Git history. Without `--compare`, the script times the current engine only. The original 2026-11-17 long-FIFO measurements were 1,354 µs for the baseline and 2.7 µs for V2.
 
 [Engine and replay](docs/engine.md) · [Data](data/README.md)

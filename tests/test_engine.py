@@ -140,6 +140,38 @@ def test_targeted_historical_execution_and_cancel_atomicity():
         book.submit(1, "buy", 1, 99)
 
 
+@pytest.mark.parametrize("maker_side, step", [("sell", 1), ("buy", -1)])
+def test_price_index_tracks_level_removal_and_reentry(maker_side, step):
+    book = MatchingEngine()
+    taker_side = "buy" if maker_side == "sell" else "sell"
+    snapshot_side = "asks" if maker_side == "sell" else "bids"
+    best = 10**30
+    middle, worst = best + step, best + 2 * step
+    for order_id, price in [(1, worst), (2, middle), (3, best)]:
+        book.add_resting(order_id, maker_side, 2, price)
+
+    book.cancel(2)  # Drop a price below the top of the book.
+    book.execute_resting(3, 2)  # Drop the top through the replay path.
+    assert book.snapshot(1)[snapshot_side] == ((worst, 2),)
+    book.replace(1, 2, middle)
+    book.submit(4, maker_side, 2, middle, time_in_force="POST_ONLY")
+    book.submit(5, maker_side, 1, best)
+    assert book.snapshot(10**30)[snapshot_side] == ((best, 1), (middle, 4))
+
+    # Liquidity at worse prices cannot satisfy a FOK at the best price.
+    failed = book.submit(6, taker_side, 2, best, time_in_force="FOK")
+    assert failed.fills == ()
+    assert book.snapshot(1)[snapshot_side] == ((best, 1),)
+    with pytest.raises(ValueError, match="already"):
+        book.submit(6, taker_side, 1, best)
+
+    filled = book.submit(7, taker_side, 4, middle, time_in_force="FOK")
+    assert [(trade.maker_order_id, trade.quantity) for trade in filled.fills] == [
+        (5, 1), (1, 2), (4, 1)
+    ]
+    assert book.snapshot()[snapshot_side] == ((middle, 1),)
+
+
 @pytest.mark.parametrize("field,value", [
     ("order_id", True), ("order_id", 1.0), ("quantity", True),
     ("quantity", 2.0), ("quantity", 0), ("quantity", -1),
