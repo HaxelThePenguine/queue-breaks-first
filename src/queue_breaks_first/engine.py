@@ -42,6 +42,14 @@ class ExecutionResult:
     cancelled_quantity: int
 
 
+class _PriceLevel:
+    __slots__ = ("orders", "quantity")
+
+    def __init__(self):
+        self.orders: OrderedDict[int, Order] = OrderedDict()
+        self.quantity = 0
+
+
 class MatchingEngine:
     """Single instrument, maker-price execution and unique lifetime order IDs.
 
@@ -52,11 +60,10 @@ class MatchingEngine:
     """
 
     def __init__(self):
-        # Each price level queues IDs in arrival order. Sizes live in _orders.
-        self._levels: dict[str, dict[int, OrderedDict[int, None]]] = {"buy": {}, "sell": {}}
+        self._levels: dict[str, dict[int, _PriceLevel]] = {"buy": {}, "sell": {}}
         # Sorted bid prices and negated ask prices put each best level at the end.
         self._price_keys: dict[str, list[int]] = {"buy": [], "sell": []}
-        self._totals = {"buy": {}, "sell": {}}
+        # Both indexes refer to the same immutable Order objects.
         self._orders: dict[int, Order] = {}
         self._seen: set[int] = set()
 
@@ -69,33 +76,31 @@ class MatchingEngine:
             require_integer(price, "price", minimum=1)
 
     def _rest(self, order_id, side, quantity, price):
-        self._orders[order_id] = Order(order_id, side, quantity, price)
         levels = self._levels[side]
         level = levels.get(price)
         if level is None:
-            level = levels[price] = OrderedDict()
+            level = levels[price] = _PriceLevel()
             insort(self._price_keys[side], _PRICE_SIGN[side] * price)
-        level[order_id] = None
-        totals = self._totals[side]
-        totals[price] = totals.get(price, 0) + quantity
+        order = self._orders[order_id] = Order(order_id, side, quantity, price)
+        level.orders[order_id] = order
+        level.quantity += quantity
+        return order
 
     def _reduce(self, order, quantity):
-        totals = self._totals[order.side]
-        totals[order.price] -= quantity
+        levels = self._levels[order.side]
+        level = levels[order.price]
+        level.quantity -= quantity
         remaining = order.quantity - quantity
         if remaining:
-            self._orders[order.order_id] = Order(
+            level.orders[order.order_id] = self._orders[order.order_id] = Order(
                 order.order_id, order.side, remaining, order.price
             )
             return
 
-        levels = self._levels[order.side]
-        level = levels[order.price]
-        del level[order.order_id]
+        del level.orders[order.order_id]
         del self._orders[order.order_id]
-        if not level:
+        if not level.orders:
             del levels[order.price]
-            del totals[order.price]
             keys = self._price_keys[order.side]
             key = _PRICE_SIGN[order.side] * order.price
             if keys[-1] == key:
@@ -104,12 +109,12 @@ class MatchingEngine:
                 keys.pop(bisect_left(keys, key))
 
     def _can_fill(self, maker_side, quantity, limit_key):
-        totals = self._totals[maker_side]
+        levels = self._levels[maker_side]
         sign = _PRICE_SIGN[maker_side]
         for key in reversed(self._price_keys[maker_side]):
             if key < limit_key:
                 break
-            quantity -= totals[sign * key]
+            quantity -= levels[sign * key].quantity
             if quantity <= 0:
                 return True
         return False
@@ -133,19 +138,40 @@ class MatchingEngine:
         remaining = quantity
         fills = []
         maker_levels = self._levels[maker_side]
+        orders_by_id = self._orders
         while remaining and keys:
             best_key = keys[-1]
             if limit_key is not None and best_key < limit_key:
                 break
             maker_price = sign * best_key
             level = maker_levels[maker_price]
-            while remaining and level:
-                maker_id = next(iter(level))
-                maker = self._orders[maker_id]
-                taken = min(remaining, maker.quantity)
-                fills.append(Trade(maker_id, order_id, maker_price, taken, maker_side))
-                self._reduce(maker, taken)
-                remaining -= taken
+            queue = level.orders
+            makers = queue.values()
+            if remaining >= level.quantity:
+                # The whole queue leaves the book, so retire it in one step.
+                for maker in makers:
+                    fills.append(Trade(maker.order_id, order_id, maker_price, maker.quantity, maker_side))
+                    del orders_by_id[maker.order_id]
+                remaining -= level.quantity
+                del maker_levels[maker_price]
+                keys.pop()
+                continue
+
+            level.quantity -= remaining
+            while remaining:
+                maker = next(iter(makers))
+                maker_id = maker.order_id
+                if remaining < maker.quantity:
+                    fills.append(Trade(maker_id, order_id, maker_price, remaining, maker_side))
+                    queue[maker_id] = orders_by_id[maker_id] = Order(
+                        maker_id, maker_side, maker.quantity - remaining, maker_price
+                    )
+                    remaining = 0
+                    break
+                fills.append(Trade(maker_id, order_id, maker_price, maker.quantity, maker_side))
+                del queue[maker_id]
+                del orders_by_id[maker_id]
+                remaining -= maker.quantity
         can_rest = price is not None and time_in_force in ("GTC", "POST_ONLY")
         resting = remaining if can_rest else 0
         if resting:
@@ -185,8 +211,7 @@ class MatchingEngine:
         if order_id in self._seen:
             raise ValueError("order_id has already been used")
         self._seen.add(order_id)
-        self._rest(order_id, side, quantity, price)
-        return self._orders[order_id]
+        return self._rest(order_id, side, quantity, price)
 
     seed = add_resting
 
@@ -240,10 +265,11 @@ class MatchingEngine:
         for name, side in (("bids", "buy"), ("asks", "sell")):
             keys = self._price_keys[side]
             sign = _PRICE_SIGN[side]
-            totals = self._totals[side]
+            levels = self._levels[side]
             count = len(keys) if depth is None else min(depth, len(keys))
-            prices = (sign * key for key in islice(reversed(keys), count))
-            snapshot[name] = tuple(
-                (price, totals[price]) for price in prices
-            )
+            visible = []
+            for key in islice(reversed(keys), count):
+                price = sign * key
+                visible.append((price, levels[price].quantity))
+            snapshot[name] = tuple(visible)
         return snapshot

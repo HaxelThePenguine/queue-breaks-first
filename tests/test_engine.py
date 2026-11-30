@@ -22,6 +22,29 @@ def test_price_time_priority_and_partial_fills():
     assert book.order(2) is None
 
 
+def test_sweep_keeps_fifo_and_id_lookup_in_sync():
+    book = MatchingEngine()
+    for order_id, quantity, price in [(1, 2, 100), (2, 2, 100), (3, 5, 101), (4, 3, 101)]:
+        book.add_resting(order_id, "sell", quantity, price)
+    original = book.order(3)
+
+    sweep = book.submit(5, "buy", 6)
+    assert [(fill.maker_order_id, fill.quantity) for fill in sweep.fills] == [(1, 2), (2, 2), (3, 2)]
+    assert book.order(1) is book.order(2) is None
+    assert original.quantity == 5
+    assert book.order(3).quantity == 3
+    assert book.snapshot()["asks"] == ((101, 6),)
+    with pytest.raises(KeyError):
+        book.cancel(2)
+
+    book.execute_resting(3, 1)
+    book.replace(3, 1)
+    result = book.submit(6, "buy", 4, 101, time_in_force="FOK")
+    assert [(fill.maker_order_id, fill.quantity) for fill in result.fills] == [(3, 1), (4, 3)]
+    assert book.snapshot()["asks"] == ()
+    assert book.order(3) is book.order(4) is None
+
+
 def test_limit_remainder_and_market_ioc():
     book = MatchingEngine()
     book.submit(1, "sell", 2, 100)
