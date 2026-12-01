@@ -1,4 +1,4 @@
-"""Reproduce the local V5–V8 mixed-flow benchmark and compiler trials."""
+"""Benchmark historical and native engines on a common mixed flow."""
 
 import argparse
 import ctypes as C
@@ -11,7 +11,8 @@ import subprocess
 import sys
 from time import perf_counter_ns
 
-from benchmark_queue import historical_engine, mixed_actions, mixed_seed, mixed_workload
+from benchmark_queue import historical_engine, mixed_actions, mixed_seed, mixed_workload, output_trace
+from queue_breaks_first.engine import MatchingEngine
 from queue_breaks_first.native import NativeMatchingEngine, _COMMAND, _SIDES, _SUBMIT, _CANCEL
 
 
@@ -150,7 +151,7 @@ def replay_python(calls, samples=None):
 def replay_once(version, factory, seed, actions, raw, latency=False):
     book = new_book(factory, seed)
     calls = None
-    if version < 7:
+    if version < 7 or raw is None:
         methods = {"submit": book.submit, "cancel": book.cancel}
         calls = [(methods[name], args) for name, args in actions]
     fill_count = (len(actions) + 1) // 6 * 3  # market command is the fifth event in a cycle
@@ -166,7 +167,7 @@ def replay_once(version, factory, seed, actions, raw, latency=False):
     end_cycles = cycles()
     if fills != fill_count:
         raise RuntimeError(f"V{version} generated {fills} fills, expected {fill_count}")
-    if calls is None:
+    if version >= 7:
         book.close()
     return elapsed, None if start_cycles is None else end_cycles - start_cycles, samples
 
@@ -185,7 +186,7 @@ def memory_replay(version, seed, actions, raw, count, library):
     factory = make_engine(version, library)
     before = memory()
     book = new_book(factory, seed)
-    if version < 7:
+    if version < 7 or raw is None:
         methods = {"submit": book.submit, "cancel": book.cancel}
         fills = 0
         for name, args in actions:
@@ -217,24 +218,36 @@ def main():
     parser.add_argument("--latency-runs", type=int, default=3)
     parser.add_argument("--cpu", type=int)
     parser.add_argument("--library", type=Path)
+    parser.add_argument("--python-api", action="store_true", help="use Python commands and results for every version")
+    parser.add_argument("--verify", action="store_true", help="compare every Python result and final book before timing")
     parser.add_argument("--memory", action="store_true", help="measure process peaks in independent child runs")
     parser.add_argument("--memory-child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if min(args.events) < 1 or args.runs < 1 or args.latency_runs < 0:
         parser.error("event counts and throughput runs must be positive, latency runs nonnegative")
+    if args.verify and not args.python_api:
+        parser.error("--verify requires --python-api")
     pin(args.cpu)
     for count in args.events:
         if args.memory_child:
             seed = mixed_seed(count)
             commands = mixed_actions(count, len(seed))
             version = args.versions[0]
-            raw = pack_actions(commands, count) if version >= 7 else None
-            actions = list(commands) if version < 7 else None
+            packed = version >= 7 and not args.python_api
+            raw = pack_actions(commands, count) if packed else None
+            actions = None if packed else list(commands)
             print(json.dumps(memory_replay(version, seed, actions, raw, count, args.library)))
             return
         seed, actions = mixed_workload(count)
-        raw = pack_actions(actions) if any(v >= 7 for v in args.versions) else None
+        raw = pack_actions(actions) if not args.python_api and any(v >= 7 for v in args.versions) else None
         factories = {version: make_engine(version, args.library) for version in args.versions}
+        if args.verify:
+            expected = output_trace(MatchingEngine, seed, actions)
+            for version, factory in factories.items():
+                if output_trace(factory, seed, actions) != expected:
+                    raise RuntimeError(f"{version_label(version)} differs from the Python reference")
+                print(f"{count:,} {version_label(version)} results and final book match", flush=True)
+            del expected
         samples = {version: [] for version in args.versions}
         tails = {version: [] for version in args.versions}
         for run in range(args.runs + args.latency_runs):
@@ -259,6 +272,7 @@ def main():
             ticks = [entry[1] for entry in samples[version] if entry[1] is not None]
             row = {
                 "version": version, "label": version_label(version),
+                "mode": "packed" if not args.python_api and version >= 7 else "python-api",
                 "events": count, "submits": submits, "fills": (count + 1) // 6 * 3,
                 "seconds": median(times), "ops_per_second": count / median(times),
                 "throughput_range": [count / max(times), count / min(times)],
@@ -275,6 +289,8 @@ def main():
                     options += ["--library", str(args.library)]
                 if args.cpu is not None:
                     options += ["--cpu", str(args.cpu)]
+                if args.python_api:
+                    options.append("--python-api")
                 row["process_memory"] = json.loads(subprocess.check_output(
                     [sys.executable, "-B", __file__, *options], text=True,
                 ))

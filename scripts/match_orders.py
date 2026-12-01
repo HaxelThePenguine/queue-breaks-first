@@ -8,7 +8,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 
-from queue_breaks_first.engine import MatchingEngine
+from queue_breaks_first.native import ENGINE_VERSIONS, create_matching_engine
 
 DEMO = [
     {"action": "submit", "order_id": "1", "side": "sell", "quantity": "100", "price": "1000100"},
@@ -20,8 +20,8 @@ DEMO = [
 ]
 
 
-def match_commands(commands):
-    engine = MatchingEngine()
+def match_commands(commands, *, engine_version=6):
+    engine = create_matching_engine(engine_version)
     results, trades = [], []
     for row_number, command in enumerate(commands, 1):
         try:
@@ -56,14 +56,15 @@ def match_commands(commands):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, help="CSV: action,order_id,side,quantity,price,time_in_force")
+    parser.add_argument("--engine", type=int, choices=ENGINE_VERSIONS, default=6)
     parser.add_argument("--output", type=Path, default=Path("reports/matching_summary.json"))
     args = parser.parse_args()
     try:
         if args.input is None:
-            summary = match_commands(DEMO)
+            summary = match_commands(DEMO, engine_version=args.engine)
         else:
             with args.input.open(newline="", encoding="utf-8-sig") as handle:
-                summary = match_commands(csv.DictReader(handle))
+                summary = match_commands(csv.DictReader(handle), engine_version=args.engine)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     args.output.parent.mkdir(parents=True, exist_ok=True)

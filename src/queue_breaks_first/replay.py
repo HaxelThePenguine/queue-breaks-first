@@ -8,6 +8,7 @@ import math
 import pandas as pd
 
 from .engine import MatchingEngine
+from .native import NativeMatchingEngine, create_matching_engine
 
 
 class ReplayError(ValueError):
@@ -37,11 +38,11 @@ class ReplaySummary:
 
 @dataclass
 class ReplayResult:
-    engine: MatchingEngine
+    engine: MatchingEngine | NativeMatchingEngine
     summary: ReplaySummary
 
 
-def replay_lobster(events: pd.DataFrame, *, strict: bool = False) -> ReplayResult:
+def replay_lobster(events: pd.DataFrame, *, strict: bool = False, engine_version: int = 6) -> ReplayResult:
     """Reproduce the supplied finite depth, preserving input order for time ties.
 
     The first row is already a post-event state and is seeded anonymously.
@@ -71,7 +72,7 @@ def replay_lobster(events: pd.DataFrame, *, strict: bool = False) -> ReplayResul
         raise ValueError("No events to replay")
     if not events.columns.is_unique:
         raise ValueError("Replay columns must be unique")
-    engine = MatchingEngine()
+    engine = create_matching_engine(engine_version)
     summary = ReplaySummary()
     # Synthetic IDs cannot collide with LOBSTER's positive order IDs.
     next_id = -1

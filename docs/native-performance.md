@@ -1,4 +1,4 @@
-# Local native engines
+# Native engines
 
 The reference Python API is still `queue_breaks_first.engine.MatchingEngine`. The optional native engines implement the same order entry, FIFO matching, time-in-force, cancellation, replacement, resting execution and snapshot operations. Each book has a single writer. Inputs requiring Python's arbitrary-size integers are handed off to the reference engine with the live queues and the complete used-ID history. Native level totals use 128-bit arithmetic.
 
@@ -40,6 +40,34 @@ The mixed command generator is shared with the historical benchmark. The long re
 Throughput runs have no per-command timer. Latency runs time each command separately and include the timer overhead. Memory runs use fresh process peaks for private committed memory on Windows and report the growth above the prepared input where observable. Thread cycle counts are reported from Windows `QueryThreadCycleTime` in the throughput runs.
 
 The architecture uses ideas from pooled FIFO queues, dense and sparse price ladders, and cache-sized batches. Matching retains a sequential dependency on the current book, so the batch boundary moves and buffers records without reordering commands. [Exchange-core direct book](https://github.com/exchange-core/exchange-core/blob/master/src/main/java/exchange/core2/core/orderbook/OrderBookDirectImpl.java) · [Mansoor Mamnoon's order book](https://github.com/mansoor-mamnoon/limit-order-book#design--performance-choices) · [MonetDB/X100](https://ir.cwi.nl/pub/16497/) · [Adaptive Radix Tree](https://portal.fis.tum.de/en/publications/the-adaptive-radix-tree-artful-indexing-for-main-memory-databases/)
+
+## Common Python API comparison
+
+The README uses a repeat on one 100,000-command flow. All nine versions invoke the same Python methods once per command and return Python results. Every result and final snapshot matched the V6 reference before timing. The workload contains 66,667 submitted orders and 49,998 fills. Windows, CPython 3.12.14, GCC 13.2.0 with PGO, Intel Core Ultra 7 155H and logical CPU 2. Throughput and latency are medians of three independent runs.
+
+```text
+python scripts/benchmark_native.py --events 100000 --versions Baseline V2 Pre-V3 V3 V4 V5 V6 V7 V8 --python-api --verify --runs 3 --latency-runs 3 --cpu 2 --library build/native/pgo.dll
+python scripts/benchmark_native.py --events 100000 --versions V7 V8 --runs 3 --latency-runs 0 --cpu 2 --library build/native/pgo.dll
+```
+
+| Version | Python API ops/s | Throughput range | Mean µs | p50 µs | p95 µs | p99 µs | p99.9 µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 13,614 | 11,994–14,040 | 74.551 | 86.800 | 168.900 | 193.800 | 244.300 |
+| V2 | 14,049 | 13,235–14,326 | 71.440 | 85.000 | 157.300 | 175.900 | 211.600 |
+| Pre-V3 | 14,181 | 13,050–14,378 | 71.412 | 85.100 | 156.300 | 176.600 | 220.100 |
+| V3 | 326,931 | 313,388–327,345 | 3.148 | 3.000 | 6.800 | 7.400 | 11.500 |
+| V4 | 346,375 | 321,838–349,280 | 3.051 | 3.000 | 6.200 | 6.500 | 10.600 |
+| V5 | 358,557 | 329,729–362,831 | 2.877 | 3.000 | 5.100 | 5.700 | 9.500 |
+| V6 | 427,886 | 412,963–428,792 | 2.427 | 2.600 | 4.500 | 4.800 | 8.800 |
+| V7 | 185,304 | 177,337–187,345 | 5.551 | 5.100 | 8.300 | 9.000 | 14.000 |
+| V8 | 193,173 | 191,867–196,769 | 5.557 | 5.100 | 8.600 | 9.000 | 13.500 |
+
+The second command uses the same workload with prepared binary input and binary output. It includes a native call per batch.
+
+| Version | Packed ops/s | Throughput range |
+| --- | ---: | ---: |
+| V7 | 8,736,906 | 8,660,033–9,183,917 |
+| V8 | 56,246,133 | 55,629,729–61,587,732 |
 
 ## Paired measurements
 

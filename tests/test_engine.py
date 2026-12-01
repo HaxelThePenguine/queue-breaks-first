@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from queue_breaks_first.engine import MatchingEngine, Trade
+from queue_breaks_first.engine import Trade
 
 
 def test_trade_is_immutable_and_accepts_legacy_pickle_state():
@@ -26,8 +26,7 @@ def test_trade_is_immutable_and_accepts_legacy_pickle_state():
     assert restored == trade
 
 
-def test_price_time_priority_and_partial_fills():
-    book = MatchingEngine()
+def test_price_time_priority_and_partial_fills(book):
     book.submit(1, "sell", 4, 102)
     book.submit(2, "sell", 5, 101)
     book.submit(3, "sell", 7, 101)
@@ -42,8 +41,7 @@ def test_price_time_priority_and_partial_fills():
     assert book.order(2) is None
 
 
-def test_sweep_keeps_fifo_and_id_lookup_in_sync():
-    book = MatchingEngine()
+def test_sweep_keeps_fifo_and_id_lookup_in_sync(book):
     for order_id, quantity, price in [(1, 2, 100), (2, 2, 100), (3, 5, 101), (4, 3, 101)]:
         book.add_resting(order_id, "sell", quantity, price)
     original = book.order(3)
@@ -65,8 +63,7 @@ def test_sweep_keeps_fifo_and_id_lookup_in_sync():
     assert book.order(3) is book.order(4) is None
 
 
-def test_limit_remainder_and_market_ioc():
-    book = MatchingEngine()
+def test_limit_remainder_and_market_ioc(book):
     book.submit(1, "sell", 2, 100)
     book.submit(2, "sell", 3, 102)
     result = book.submit(3, "buy", 5, 101)
@@ -78,8 +75,7 @@ def test_limit_remainder_and_market_ioc():
     assert book.order(4) is None
 
 
-def test_ioc_limit_and_fok_atomicity():
-    book = MatchingEngine()
+def test_ioc_limit_and_fok_atomicity(book):
     book.submit(1, "buy", 4, 101)
     book.submit(2, "buy", 8, 99)
     before = book.snapshot()
@@ -95,8 +91,7 @@ def test_ioc_limit_and_fok_atomicity():
     assert book.snapshot() == {"bids": (), "asks": ()}
 
 
-def test_post_only_rejection_does_not_consume_id_or_change_book():
-    book = MatchingEngine()
+def test_post_only_rejection_does_not_consume_id_or_change_book(book):
     book.submit(1, "sell", 3, 100)
     with pytest.raises(ValueError, match="post-only"):
         book.submit(2, "buy", 1, 100, time_in_force="POST_ONLY")
@@ -105,8 +100,7 @@ def test_post_only_rejection_does_not_consume_id_or_change_book():
     assert result.resting_quantity == 1
 
 
-def test_reduce_preserves_fifo_increase_loses_fifo():
-    book = MatchingEngine()
+def test_reduce_preserves_fifo_increase_loses_fifo(book):
     book.submit(1, "sell", 5, 100)
     book.submit(2, "sell", 5, 100)
     book.replace(1, 3)
@@ -118,8 +112,7 @@ def test_reduce_preserves_fifo_increase_loses_fifo():
     assert [(t.maker_order_id, t.quantity) for t in result.fills] == [(2, 5), (1, 1)]
 
 
-def test_reprice_matches_and_then_rests():
-    book = MatchingEngine()
+def test_reprice_matches_and_then_rests(book):
     book.submit(1, "buy", 5, 99)
     book.submit(2, "sell", 2, 101)
     result = book.replace(1, 5, 102)
@@ -130,8 +123,7 @@ def test_reprice_matches_and_then_rests():
 @pytest.mark.parametrize("side,best,worse,last", [
     ("sell", 100, 102, 103), ("buy", 100, 98, 97),
 ])
-def test_sweep_after_cancellations_and_replacement(side, best, worse, last):
-    book = MatchingEngine()
+def test_sweep_after_cancellations_and_replacement(side, best, worse, last, book):
     for order_id, quantity, price in [
         (1, 5, best), (2, 4, best), (3, 6, best), (4, 7, worse), (5, 9, last),
     ]:
@@ -162,8 +154,7 @@ def test_sweep_after_cancellations_and_replacement(side, best, worse, last):
     assert book.snapshot() == {"bids": (), "asks": ()}
 
 
-def test_targeted_historical_execution_and_cancel_atomicity():
-    book = MatchingEngine()
+def test_targeted_historical_execution_and_cancel_atomicity(book):
     book.seed(-1, "sell", 3, 100)
     book.add_resting(1, "sell", 5, 100)
     book.add_resting(2, "buy", 1, 101)  # Reconstruction can contain crossed snapshots.
@@ -184,8 +175,7 @@ def test_targeted_historical_execution_and_cancel_atomicity():
 
 
 @pytest.mark.parametrize("maker_side, step", [("sell", 1), ("buy", -1)])
-def test_price_index_tracks_level_removal_and_reentry(maker_side, step):
-    book = MatchingEngine()
+def test_price_index_tracks_level_removal_and_reentry(maker_side, step, book):
     taker_side = "buy" if maker_side == "sell" else "sell"
     snapshot_side = "asks" if maker_side == "sell" else "bids"
     best = 10**30
@@ -221,8 +211,7 @@ def test_price_index_tracks_level_removal_and_reentry(maker_side, step):
     ("price", True), ("price", 99.5), ("price", 0), ("side", "bid"),
     ("time_in_force", "DAY"), ("time_in_force", None),
 ])
-def test_invalid_submission_is_atomic(field, value):
-    book = MatchingEngine()
+def test_invalid_submission_is_atomic(field, value, book):
     book.submit(1, "sell", 2, 100)
     args = dict(order_id=2, side="buy", quantity=1, price=101, time_in_force="GTC")
     args[field] = value
@@ -233,8 +222,7 @@ def test_invalid_submission_is_atomic(field, value):
 
 
 @pytest.mark.parametrize("order_id", [-7, 0])
-def test_signed_and_zero_ids_support_the_order_lifecycle(order_id):
-    book = MatchingEngine()
+def test_signed_and_zero_ids_support_the_order_lifecycle(order_id, book):
     book.submit(order_id, "sell", 4, 100)
     assert book.order(order_id).quantity == 4
     book.replace(order_id, 3)
@@ -245,8 +233,7 @@ def test_signed_and_zero_ids_support_the_order_lifecycle(order_id):
     assert book.snapshot() == {"bids": (), "asks": ()}
 
 
-def test_read_views_are_immutable_and_depth_is_validated():
-    book = MatchingEngine()
+def test_read_views_are_immutable_and_depth_is_validated(book):
     book.submit(1, "buy", 1, 100)
     book.submit(2, "buy", 1, 99)
     saved = book.order(1)
@@ -271,8 +258,7 @@ def test_read_views_are_immutable_and_depth_is_validated():
     lambda book: book.replace(1, 3, 99.5),
     lambda book: book.add_resting(2, "buy", 2, None),
 ])
-def test_invalid_book_mutations_leave_order_and_priority_unchanged(operation):
-    book = MatchingEngine()
+def test_invalid_book_mutations_leave_order_and_priority_unchanged(operation, book):
     book.submit(1, "sell", 2, 100)
     book.submit(3, "sell", 2, 100)
     with pytest.raises((ValueError, TypeError)):
@@ -283,10 +269,9 @@ def test_invalid_book_mutations_leave_order_and_priority_unchanged(operation):
 
 
 @pytest.mark.parametrize("seed", [0, 7, 42])
-def test_randomized_matching_against_list_reference(seed):
+def test_randomized_matching_against_list_reference(seed, book):
     """Independent slow list book checks fills, FIFO and volume conservation."""
     rng = random.Random(seed)
-    book = MatchingEngine()
     resting = []  # [id, side, quantity, price, priority]
     accepted = executed = cancelled = 0
     sequence = 0

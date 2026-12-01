@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 from queue_breaks_first.data import load_lobster_pair, load_lobster_zip
+from queue_breaks_first.native import ENGINE_VERSIONS
 from queue_breaks_first.replay import replay_lobster
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,7 @@ def main() -> None:
     parser.add_argument("--orderbook", type=Path)
     parser.add_argument("--levels", type=int, default=None)
     parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--engine", type=int, choices=ENGINE_VERSIONS, default=6)
     parser.add_argument("--output", type=Path, default=Path("reports/replay_summary.json"))
     args = parser.parse_args()
     if bool(args.message) != bool(args.orderbook):
@@ -40,7 +42,7 @@ def main() -> None:
             if not path.exists():
                 parser.error(f"Missing {path.name}. Run: python scripts/download_sample.py {args.ticker}")
             events = load_lobster_zip(path, levels=args.levels)
-        result = replay_lobster(events, strict=args.strict)
+        result = replay_lobster(events, strict=args.strict, engine_version=args.engine)
     except (ValueError, KeyError, OSError) as exc:
         parser.error(str(exc))
     summary = asdict(result.summary)

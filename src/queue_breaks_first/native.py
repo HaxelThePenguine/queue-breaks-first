@@ -15,6 +15,7 @@ _SIDES = ("buy", "sell")
 _POLICIES = ("GTC", "IOC", "FOK", "POST_ONLY")
 _SUBMIT, _REST, _CANCEL, _REPLACE = range(4)
 _MIN, _MAX = -(1 << 63), (1 << 63) - 1
+ENGINE_VERSIONS = (6, 7, 8)
 
 
 class _Result(C.Structure):
@@ -264,3 +265,10 @@ class NativeMatchingEngine:
         for row in self._rows(0, -1 if depth is None else min(depth, _MAX)):
             sides[row.side].append((row.price, (row.high << 64) | row.low))
         return {"bids": tuple(bids), "asks": tuple(asks)}
+
+
+def create_matching_engine(version=6):
+    """Select the Python reference or an optional native backend."""
+    if version == 6:
+        return MatchingEngine()
+    return NativeMatchingEngine(version)
