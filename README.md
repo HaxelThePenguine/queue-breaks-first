@@ -1,43 +1,50 @@
 # Which Queue Breaks First?
 
-A FIFO matching engine with historical LOBSTER replay. The best price fills first. At the same price, the oldest order goes first.
-
-Prices and quantities are integers. The engine supports partial fills, cancellations and replacements.
-
-## Order types
-
-**Limit orders** buy at a specified price or lower, or sell at a specified price or higher.
-
-**Market orders** execute at the best available prices and cancel any unfilled quantity (IOC).
-
-Limit orders support four execution policies:
-
-- **GTC — Good Till Cancelled:** execute available quantity and leave the remainder in the book until filled or cancelled.
-- **IOC — Immediate Or Cancel:** execute available quantity immediately and cancel the remainder.
-- **FOK — Fill Or Kill:** execute the full quantity immediately or cancel the entire order.
-- **Post-only:** join the book without taking liquidity. The order is rejected if it would execute immediately.
-
-## Quickstart
-
-```bash
-python -m pip install -e ".[dev]"
-python scripts/match_orders.py
-python scripts/replay_book.py --source demo --strict
-python -m pytest
-```
-
-The matching demo buys 210 units, taking 160 at the best ask in FIFO order and 50 at the next price. Both demos save JSON reports in `reports/`.
-
-## Historical data
-
-```bash
-python scripts/download_sample.py AAPL
-python scripts/replay_book.py --source lobster --ticker AAPL
-```
-
-The offline demo uses synthetic data. Historical replay reports missing order IDs and adjustments to the visible book.
+A price-time priority matching engine with historical LOBSTER replay. It fills the best price first and uses FIFO at each price. Python V6 is the reference engine. V7 and V8 are optional C++20 engines.
 
 ## Performance
+
+### Baseline through V8
+
+The same 100,000-command mixed workload ran on one logical CPU. Throughput and latency are medians of three runs. Python returns objects per command. The native path takes prepared binary commands in batches and writes each result and fill to binary buffers.
+
+| Version | Operations/s | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| [Baseline](https://github.com/HaxelThePenguine/queue-breaks-first/commit/623d8d7) | 14,295 | 85.30 µs | 155.50 µs | 160.40 µs |
+| [V2](https://github.com/HaxelThePenguine/queue-breaks-first/commit/91d2b85) | 14,250 | 85.20 µs | 155.40 µs | 160.20 µs |
+| [Pre-V3](https://github.com/HaxelThePenguine/queue-breaks-first/commit/0fec71d) | 14,284 | 85.20 µs | 155.20 µs | 160.10 µs |
+| [V3](https://github.com/HaxelThePenguine/queue-breaks-first/commit/5728df6) | 330,128 | 3.00 µs | 6.80 µs | 6.90 µs |
+| [V4](https://github.com/HaxelThePenguine/queue-breaks-first/commit/0a850db) | 344,202 | 3.00 µs | 5.70 µs | 5.90 µs |
+| [V5](https://github.com/HaxelThePenguine/queue-breaks-first/commit/0bc2a3e) | 361,664 | 3.00 µs | 5.10 µs | 5.20 µs |
+| [V6](https://github.com/HaxelThePenguine/queue-breaks-first/commit/bc76744) | 429,890 | 2.60 µs | 4.40 µs | 4.60 µs |
+| **V7** | **9,069,390** | 0.10 µs | 0.20 µs | 0.30 µs |
+| **V8** | **60,698,027** | 0.10 µs | 0.10 µs | 0.10 µs |
+
+### Long replay
+
+The long run contains **5 million submitted orders** and **2.5 million cancellations**. Each version emits **3.75 million fills**.
+
+| Version | Ops/s at 1M commands | Ops/s at 7.5M commands | Time for 7.5M commands | p99 at 7.5M commands |
+| --- | ---: | ---: | ---: | ---: |
+| V5 | 361,295 | 360,748 | 20.790 s | 5.20 µs |
+| V6 | 429,389 | 429,231 | 17.473 s | 4.60 µs |
+| **V7** | **9,542,722** | **9,174,168** | **0.818 s** | 0.20 µs |
+| **V8** | **63,580,066** | **61,843,837** | **0.121 s** | 0.10 µs |
+
+### Python integration
+
+Each row measures a different path. Input packing plus replay uses one million commands. The object-output paths use 120,000 commands.
+
+| Timed path | V7 | V8 |
+| --- | ---: | ---: |
+| Pack prepared Python commands and replay with binary output | 1.52M ops/s | 1.77M ops/s |
+| Replay packed commands and decode every result into Python objects | 291K ops/s | 295K ops/s |
+| Call the Python API once per command | 190K ops/s | 203K ops/s |
+
+Hardware, throughput ranges, memory, full latency percentiles and validation are in the [benchmark report](docs/native-performance.md). The native latency timer has 100 ns resolution on the measured host.
+
+<details>
+<summary>Historical benchmarks by scenario through V6</summary>
 
 Median µs per operation unless marked ms. The first four rows use 9 runs through V3 and a separate 13-run comparison for V4. The sweep rows through V4 come from one 13-run comparison. V5 and V6 each come from a separate 13-run comparison with their predecessor. All runs used Windows, Python 3.12.14 and an Intel Core Ultra 7 155H, with setup and output checks outside the timer.
 
@@ -64,7 +71,10 @@ Deep and mixed books start with shuffled price levels. The mixed workload opens 
 
 To reproduce the first four rows through V3, run `python scripts/benchmark_queue.py --compare` from commit `5728df6` with the listed commits in local Git history. The original 2026-11-17 long-FIFO measurements were 1,354 µs for the baseline and 2.7 µs for V2.
 
-### Throughput, latency and memory across versions
+</details>
+
+<details>
+<summary>Earlier throughput, latency and memory measurements through V6</summary>
 
 Run `python scripts/benchmark_tail.py --compare --runs 1` from the repository root with the package installed and the historical commits available locally. Each version receives the same deterministic mixed flow, with 1,024 initial levels per side. The mix is approximately 50% limit inserts, 17% market sweeps, 17% partial cancels and 17% full cancels.
 
@@ -86,9 +96,6 @@ Run `python scripts/benchmark_tail.py --compare --runs 1` from the repository ro
 | V6 | 1,000,000 | 598,626 events/s | 1.90 µs | 3.30 µs | 4.30 µs | 49.33 MiB |
 
 This comparison uses one throughput pass, one per-command latency pass and one memory pass per version and workload size. The latency timer includes clock overhead. The memory pass uses `tracemalloc` from book setup through the end of replay, with input commands prepared before tracing.
-
-<details>
-<summary>Per-command latency and V6 five-run reference</summary>
 
 Per-command latency at 1,000,000 events, shown as p95 / p99 in µs.
 
@@ -122,8 +129,54 @@ Measured on Windows with Python 3.12.14 and the Intel Core Ultra 7 155H. Through
 
 </details>
 
-### Local V7 and V8 experiments
+## Quickstart
 
-The optional native engines and their benchmark report are documented in [Native performance](docs/native-performance.md). In the 5,000,000-submission run, V7 reached 9.17 million ops/s and V8 reached 61.84 million ops/s. The run includes 2,500,000 cancellations and emits 3,750,000 fills.
+```bash
+python -m pip install -e ".[dev]"
+python scripts/match_orders.py
+python scripts/replay_book.py --source demo --strict
+python -m pytest
+```
+
+The matching demo buys 210 units, taking 160 at the best ask in FIFO order and 50 at the next price. Both demos save JSON reports in `reports/`.
+
+### Build V7 and V8
+
+With GCC and an editable installation, build the shared library and check both engines against the Python reference.
+
+```bash
+python scripts/build_native.py --lto
+python scripts/validate_native.py
+```
+
+Select the engine when creating the book.
+
+```python
+from queue_breaks_first.native import NativeMatchingEngine
+
+with NativeMatchingEngine(version=8) as book:
+    book.submit(1, "sell", 10, price=100)
+    result = book.submit(2, "buy", 3)
+```
+
+See the [build and benchmark instructions](docs/native-performance.md#build-and-validate) for the profile-guided build and the packed API.
+
+## Order types
+
+Prices and quantities are integers. The engine supports limit and market orders, partial fills, cancellations and replacements.
+
+- **GTC** executes available quantity and leaves the remainder on the book.
+- **IOC** executes available quantity and cancels the remainder. Market orders use IOC.
+- **FOK** executes the full quantity immediately or cancels the order.
+- **Post-only** rests on the book and is rejected if it would execute immediately.
+
+## Historical data
+
+```bash
+python scripts/download_sample.py AAPL
+python scripts/replay_book.py --source lobster --ticker AAPL
+```
+
+The offline demo uses synthetic data. Historical replay reports missing order IDs and adjustments to the visible book.
 
 [Engine and replay](docs/engine.md) · [Data](data/README.md)
